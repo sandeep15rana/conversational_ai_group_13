@@ -221,9 +221,10 @@ def error_recovery_node(state: AgentState) -> Dict[str, Any]:
     """
     Provides a safe fallback when security checks or execution fail.
     """
-
     errors = state.get("errors", ["Unknown execution anomaly."])
     trace = ["[Error Handler]: Triggered fallback recovery handler."]
+    if not state.get("is_safe", True):
+        trace.append("[Memory Engine]: Input flagged unsafe - memory recall skipped.")
 
     fallback_message = (
         "### System Execution Notice\n"
@@ -260,10 +261,8 @@ def route_after_input_guardrail(
 
     Safe input proceeds to memory recall.
     """
-
     if state.get("is_safe", False):
         return "memory_recall"
-
     return "error_handler"
 
 
@@ -283,7 +282,6 @@ def route_supervisor_decision(
     """
     Routes execution according to the Supervisor's decision.
     """
-
     action = state.get("next_action", "error")
 
     if action == "research":
@@ -307,22 +305,28 @@ def build_orchestrator_graph(checkpointer: Any = None):
     Constructs and compiles the complete LangGraph StateGraph workflow.
     
     Graph Topology:
-    START ──▶ input_guardrail ──▶ memory_recall ──▶ supervisor
-                                                        │
-                      ┌─────────────────────────────────┼─────────────────────────┐
-                      ▼                                 ▼                         ▼
-             [ research_agent ]                 [ analyst_agent ]         [ synthesis_agent ]
-                      │                                 │                         │
-                      └───────────────┬─────────────────┘                         ▼
-                                      ▼                                  [ output_guardrail ]
-                                (supervisor)                                      │
-                                      │ (if error / recursion limit)              ▼
-                                      ▼                                    [ memory_save ]
-                               [ error_handler ] ──▶ [ END ]                      │
-                                                                                  ▼
-                                                                               [ END ]
+    START ──▶ input_guardrail
+                    │
+           ┌────────┴────────┐
+     [is_safe=False]   [is_safe=True]
+           │                 │
+           ▼                 ▼
+    [ error_handler ]  [ memory_recall ] ──▶ [ supervisor ]
+           │                                      │
+           │           ┌──────────────────────────┼──────────────────────────┐
+           │           ▼                          ▼                          ▼
+           │  [ research_agent ]          [ analyst_agent ]          [ synthesis_agent ]
+           │           │                          │                          │
+           │           └───────────────┬──────────┘                          ▼
+           │                           ▼                            [ output_guardrail ]
+           │                     (supervisor)                                │
+           │                           │ (if error / max iter)               ▼
+           │                           ▼                               [ memory_save ]
+           │                    [ error_handler ]                            │
+           │                           │                                     │
+           ▼                           ▼                                     ▼
+        [ END ]                     [ END ]                               [ END ]
     """
-
     workflow = StateGraph(AgentState)
     
     # 2. Add Nodes
@@ -339,7 +343,6 @@ def build_orchestrator_graph(checkpointer: Any = None):
     # ------------------------------------------------------------------
     # 2. Entry point and input security routing
     # ------------------------------------------------------------------
-
     workflow.add_edge(START, "input_guardrail")
 
     workflow.add_conditional_edges(
@@ -356,7 +359,6 @@ def build_orchestrator_graph(checkpointer: Any = None):
     # ------------------------------------------------------------------
     # 3. Supervisor routing
     # ------------------------------------------------------------------
-
     workflow.add_conditional_edges(
         "supervisor",
         route_supervisor_decision,
@@ -372,7 +374,6 @@ def build_orchestrator_graph(checkpointer: Any = None):
     # ------------------------------------------------------------------
     # 4. Worker agents return to Supervisor
     # ------------------------------------------------------------------
-
     workflow.add_edge("research_agent", "supervisor")
     workflow.add_edge("analyst_agent", "supervisor")
     workflow.add_edge("synthesis_agent", "supervisor")
@@ -385,7 +386,6 @@ def build_orchestrator_graph(checkpointer: Any = None):
     # ------------------------------------------------------------------
     # 6. Compile with state persistence
     # ------------------------------------------------------------------
-
     if checkpointer is None:
         checkpointer = MemorySaver()
 
