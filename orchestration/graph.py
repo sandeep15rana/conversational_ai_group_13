@@ -1,10 +1,10 @@
 """
-Master LangGraph StateGraph Architecture (Developer 1 - Sandeep Rana)
 Integrated Multi-Agent Pipeline for Group 13:
 - Developer 1 (Sandeep Rana): Master StateGraph Orchestration & Supervisor Planning
 - Developer 2 (Pooja Gholap): Worker Agents (ResearchAgent, AnalyticalAgent, SynthesisAgent)
 - Developer 3 (Rajarshi): Dual-Layer Memory Engine (ChromaDB recall & save)
 - Developer 4 (Harshavardhan M): Security Guardrails (Input & Output validation, PII redaction)
+- Developer 5 (Hemlata Mingwal): End to End testing, report and document preparation
 """
 
 import sys
@@ -216,27 +216,32 @@ mock_synthesis_agent = synthesis_agent_node
 # ==============================================================================
 # Error Recovery Node
 # ==============================================================================
+
 def error_recovery_node(state: AgentState) -> Dict[str, Any]:
     """
-    Fallback recovery node:
-    Provides graceful degradation when guardrails trip, tools error, or recursion limits are hit.
+    Provides a safe fallback when security checks or execution fail.
     """
+
     errors = state.get("errors", ["Unknown execution anomaly."])
     trace = ["[Error Handler]: Triggered fallback recovery handler."]
-    
+
     fallback_message = (
         "### System Execution Notice\n"
-        "The automated multi-agent workflow encountered a safety or operational constraint:\n\n"
+        "The automated multi-agent workflow encountered a safety "
+        "or operational constraint:\n\n"
     )
+
     for err in errors:
         fallback_message += f"- [!] {err}\n"
-        
+
     fallback_message += (
-        "\nThe request could not be safely completed under current security and execution policies. "
+        "\nThe request could not be safely completed under current "
+        "security and execution policies. "
         "Please refine your query or contact the system administrator."
     )
-    
+
     trace.append("[Error Handler]: Safe fallback message generated.")
+
     return {
         "final_output": fallback_message,
         "execution_trace": trace
@@ -244,14 +249,43 @@ def error_recovery_node(state: AgentState) -> Dict[str, Any]:
 
 
 # ==============================================================================
-# Conditional Edge Router
+# Input Guardrail Router
 # ==============================================================================
-def route_supervisor_decision(state: AgentState) -> Literal["research_agent", "analyst_agent", "synthesis_agent", "error_handler", "output_guardrail"]:
+
+def route_after_input_guardrail(
+    state: AgentState
+) -> Literal["memory_recall", "error_handler"]:
     """
-    Inspects Supervisor's decision and routes to the appropriate node.
+    Unsafe input must be rejected before memory retrieval.
+
+    Safe input proceeds to memory recall.
     """
+
+    if state.get("is_safe", False):
+        return "memory_recall"
+
+    return "error_handler"
+
+
+# ==============================================================================
+# Supervisor Router
+# ==============================================================================
+
+def route_supervisor_decision(
+    state: AgentState
+) -> Literal[
+    "research_agent",
+    "analyst_agent",
+    "synthesis_agent",
+    "error_handler",
+    "output_guardrail"
+]:
+    """
+    Routes execution according to the Supervisor's decision.
+    """
+
     action = state.get("next_action", "error")
-    
+
     if action == "research":
         return "research_agent"
     elif action == "analyst":
@@ -265,8 +299,9 @@ def route_supervisor_decision(state: AgentState) -> Literal["research_agent", "a
 
 
 # ==============================================================================
-# Master Graph Construction Function
+# Master Graph Construction
 # ==============================================================================
+
 def build_orchestrator_graph(checkpointer: Any = None):
     """
     Constructs and compiles the complete LangGraph StateGraph workflow.
@@ -287,7 +322,7 @@ def build_orchestrator_graph(checkpointer: Any = None):
                                                                                   ▼
                                                                                [ END ]
     """
-    # 1. Initialize StateGraph with our shared AgentState schema
+
     workflow = StateGraph(AgentState)
     
     # 2. Add Nodes
@@ -300,13 +335,28 @@ def build_orchestrator_graph(checkpointer: Any = None):
     workflow.add_node("output_guardrail", output_guardrail_node)
     workflow.add_node("memory_save", memory_save_node)
     workflow.add_node("error_handler", error_recovery_node)
-    
-    # 3. Define Linear Ingestion Edges
+
+    # ------------------------------------------------------------------
+    # 2. Entry point and input security routing
+    # ------------------------------------------------------------------
+
     workflow.add_edge(START, "input_guardrail")
-    workflow.add_edge("input_guardrail", "memory_recall")
+
+    workflow.add_conditional_edges(
+        "input_guardrail",
+        route_after_input_guardrail,
+        {
+            "memory_recall": "memory_recall",
+            "error_handler": "error_handler"
+        }
+    )
+
     workflow.add_edge("memory_recall", "supervisor")
-    
-    # 4. Conditional Edge: Supervisor routing
+
+    # ------------------------------------------------------------------
+    # 3. Supervisor routing
+    # ------------------------------------------------------------------
+
     workflow.add_conditional_edges(
         "supervisor",
         route_supervisor_decision,
@@ -318,19 +368,25 @@ def build_orchestrator_graph(checkpointer: Any = None):
             "error_handler": "error_handler"
         }
     )
-    
-    # 5. Worker Loops: return back to supervisor to track DAG progress
+
+    # ------------------------------------------------------------------
+    # 4. Worker agents return to Supervisor
+    # ------------------------------------------------------------------
+
     workflow.add_edge("research_agent", "supervisor")
     workflow.add_edge("analyst_agent", "supervisor")
     workflow.add_edge("synthesis_agent", "supervisor")
     
-    # 6. Terminal Edges
+    # 5. Terminal Edges
     workflow.add_edge("output_guardrail", "memory_save")
     workflow.add_edge("memory_save", END)
     workflow.add_edge("error_handler", END)
-    
-    # 7. Compile with Checkpointer for State Persistence
+
+    # ------------------------------------------------------------------
+    # 6. Compile with state persistence
+    # ------------------------------------------------------------------
+
     if checkpointer is None:
         checkpointer = MemorySaver()
-        
+
     return workflow.compile(checkpointer=checkpointer)
