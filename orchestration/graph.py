@@ -28,7 +28,10 @@ from .state import AgentState
 from .supervisor import supervisor_node
 
 # --- Developer 4: Security Guardrails ---
-from security.orchestration_guardrails import input_guardrail_node, output_guardrail_node
+from security.orchestration_guardrails import (
+    input_guardrail_node,
+    output_guardrail_node,
+)
 
 # --- Developer 3: Memory Engine ---
 from memory_engine import (
@@ -216,26 +219,26 @@ mock_synthesis_agent = synthesis_agent_node
 # ==============================================================================
 # Error Recovery Node
 # ==============================================================================
+
 def error_recovery_node(state: AgentState) -> Dict[str, Any]:
     """
-    Fallback recovery node:
-    Provides graceful degradation when guardrails trip, tools error, or recursion limits are hit.
+    Provides a safe fallback when security checks or execution fail.
     """
     errors = state.get("errors", ["Unknown execution anomaly."])
     trace = ["[Error Handler]: Triggered fallback recovery handler."]
-    
+
     fallback_message = (
         "### System Execution Notice\n"
         "The automated multi-agent workflow encountered a safety or operational constraint:\n\n"
     )
     for err in errors:
         fallback_message += f"- [!] {err}\n"
-        
+
     fallback_message += (
         "\nThe request could not be safely completed under current security and execution policies. "
         "Please refine your query or contact the system administrator."
     )
-    
+
     trace.append("[Error Handler]: Safe fallback message generated.")
     return {
         "final_output": fallback_message,
@@ -244,14 +247,23 @@ def error_recovery_node(state: AgentState) -> Dict[str, Any]:
 
 
 # ==============================================================================
-# Conditional Edge Router
+# Conditional Edge Router (Supervisor Layer)
 # ==============================================================================
-def route_supervisor_decision(state: AgentState) -> Literal["research_agent", "analyst_agent", "synthesis_agent", "error_handler", "output_guardrail"]:
+
+def route_supervisor_decision(
+    state: AgentState
+) -> Literal[
+    "research_agent",
+    "analyst_agent",
+    "synthesis_agent",
+    "error_handler",
+    "output_guardrail"
+]:
     """
-    Inspects Supervisor's decision and routes to the appropriate node.
+    Routes execution according to the Supervisor's decision.
     """
     action = state.get("next_action", "error")
-    
+
     if action == "research":
         return "research_agent"
     elif action == "analyst":
@@ -267,10 +279,11 @@ def route_supervisor_decision(state: AgentState) -> Literal["research_agent", "a
 # ==============================================================================
 # Master Graph Construction Function
 # ==============================================================================
+
 def build_orchestrator_graph(checkpointer: Any = None):
     """
     Constructs and compiles the complete LangGraph StateGraph workflow.
-    
+
     Graph Topology:
     START ──▶ input_guardrail ──▶ memory_recall ──▶ supervisor
                                                         │
@@ -281,7 +294,7 @@ def build_orchestrator_graph(checkpointer: Any = None):
                       └───────────────┬─────────────────┘                         ▼
                                       ▼                                  [ output_guardrail ]
                                 (supervisor)                                      │
-                                      │ (if error / recursion limit)              ▼
+                                      │ (if error / max iter)                     ▼
                                       ▼                                    [ memory_save ]
                                [ error_handler ] ──▶ [ END ]                      │
                                                                                   ▼
@@ -289,7 +302,7 @@ def build_orchestrator_graph(checkpointer: Any = None):
     """
     # 1. Initialize StateGraph with our shared AgentState schema
     workflow = StateGraph(AgentState)
-    
+
     # 2. Add Nodes
     workflow.add_node("input_guardrail", input_guardrail_node)
     workflow.add_node("memory_recall", mock_memory_recall)
@@ -300,12 +313,12 @@ def build_orchestrator_graph(checkpointer: Any = None):
     workflow.add_node("output_guardrail", output_guardrail_node)
     workflow.add_node("memory_save", memory_save_node)
     workflow.add_node("error_handler", error_recovery_node)
-    
+
     # 3. Define Linear Ingestion Edges
     workflow.add_edge(START, "input_guardrail")
     workflow.add_edge("input_guardrail", "memory_recall")
     workflow.add_edge("memory_recall", "supervisor")
-    
+
     # 4. Conditional Edge: Supervisor routing
     workflow.add_conditional_edges(
         "supervisor",
@@ -318,19 +331,19 @@ def build_orchestrator_graph(checkpointer: Any = None):
             "error_handler": "error_handler"
         }
     )
-    
+
     # 5. Worker Loops: return back to supervisor to track DAG progress
     workflow.add_edge("research_agent", "supervisor")
     workflow.add_edge("analyst_agent", "supervisor")
     workflow.add_edge("synthesis_agent", "supervisor")
-    
+
     # 6. Terminal Edges
     workflow.add_edge("output_guardrail", "memory_save")
     workflow.add_edge("memory_save", END)
     workflow.add_edge("error_handler", END)
-    
+
     # 7. Compile with Checkpointer for State Persistence
     if checkpointer is None:
         checkpointer = MemorySaver()
-        
+
     return workflow.compile(checkpointer=checkpointer)
